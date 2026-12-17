@@ -1,0 +1,94 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+
+jobs:
+  version-and-repo-check:
+    name: Validate Versioning & Repo Hygiene
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate VERSION and CHANGELOG.md
+        run: |
+          if [ ! -f VERSION ]; then
+            echo "::error::VERSION file is missing"
+            exit 1
+          fi
+
+          VERSION=$(tr -d '[:space:]' < VERSION)
+          if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::VERSION '$VERSION' does not match SemVer format X.Y.Z"
+            exit 1
+          fi
+          echo "Detected project version: $VERSION"
+
+          if [ ! -f CHANGELOG.md ]; then
+            echo "::error::CHANGELOG.md is missing"
+            exit 1
+          fi
+
+          if ! grep -q "## \[$VERSION\]" CHANGELOG.md; then
+            echo "::error::CHANGELOG.md is missing a section for [$VERSION]"
+            exit 1
+          fi
+
+          if [ -f package.json ]; then
+            PKG_VERSION=$(node -p "require('./package.json').version")
+            if [ "$PKG_VERSION" != "$VERSION" ]; then
+              echo "::error::package.json version ($PKG_VERSION) does not match VERSION ($VERSION)"
+              exit 1
+            fi
+          fi
+
+  app-ci:
+    name: App Lint, Test & Build
+    runs-on: ubuntu-latest
+    needs: version-and-repo-check
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Check if web application is initialized
+        id: check_app
+        run: |
+          if [ -f package.json ]; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+            echo "No package.json yet — skipping Node.js build/test checks during pre-website initialization."
+          fi
+
+      - name: Setup Node.js
+        if: steps.check_app.outputs.exists == 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Install dependencies
+        if: steps.check_app.outputs.exists == 'true'
+        run: npm ci
+
+      - name: Run lint
+        if: steps.check_app.outputs.exists == 'true'
+        run: npm run lint --if-present
+
+      - name: Run typecheck
+        if: steps.check_app.outputs.exists == 'true'
+        run: npm run typecheck --if-present
+
+      - name: Run tests
+        if: steps.check_app.outputs.exists == 'true'
+        run: npm test --if-present
+
+      - name: Build application
+        if: steps.check_app.outputs.exists == 'true'
+        run: npm run build --if-present
